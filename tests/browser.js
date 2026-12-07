@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import {mkdir,readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {chromium} from 'playwright-core'
+import {fixed} from '../js/study.js'
+import {saveKey} from '../js/game.js'
 
 const base=process.env.GAME_URL||'http://127.0.0.1:3000'
 const output=process.env.SCREENSHOT_DIR
@@ -54,8 +56,26 @@ try{
   assert.equal(await page.locator('.answers button').count(),4)
   await fit()
   if(output&&label==='mobile')await page.screenshot({path:join(output,'mobile-study.png'),fullPage:true})
-  await click('answer')
-  await page.locator('.answers .correct').waitFor()
+  for(let i=0;i<4;i++){
+   const isDynamic=i===2
+   assert.match(await page.locator('.question .eyebrow').textContent(),isDynamic?/動的問題/:/固定問題/)
+   if(isDynamic)await click('answer')
+   else{
+    const prompt=await page.locator('.question h2').textContent()
+    const question=fixed.find(q=>q.prompt===prompt)
+    assert.ok(question)
+    const chosen=page.locator('.answers button').filter({hasText:question.answer})
+    // The correct label can also occur inside another option.
+    const labels=await chosen.allTextContents()
+    const index=labels.findIndex(label=>label.replace(/^\d+\s+/,'')===question.answer)
+    assert.ok(index>=0)
+    await chosen.nth(index).click()
+    await page.getByText(/編成中の仲間に経験値 合計/).waitFor()
+   }
+   await page.locator('.answers .correct').waitFor()
+   if(i<3)await click('question')
+  }
+  assert.ok(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).items.includes(30),saveKey))
   await nav('records')
   const csvDownload=page.waitForEvent('download')
   await click('csv')
@@ -76,7 +96,7 @@ try{
   const exported=await pending
   const saveData=JSON.parse(await readFile(await exported.path(),'utf8'))
   assert.equal(saveData.cleared,1)
-  assert.equal(saveData.study.records.length,1)
+  assert.equal(saveData.study.records.length,4)
   assert.equal(saveData.monsters.length,4)
   assert.equal(saveData.mute,true)
   const file=page.locator('[data-field="file"]')
@@ -88,6 +108,33 @@ try{
   await page.reload()
   await fit()
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('monster-tamers-v1')).cleared),1)
+  const raw='{"version":1,"truncated":"途中'
+  await page.evaluate(([key,bytes])=>localStorage.setItem(key,bytes),[saveKey,raw])
+  await page.reload()
+  await page.getByText('保存を保護中',{exact:true}).waitFor()
+  await nav('study')
+  await click('question')
+  await nav('settings')
+  await page.locator('[data-field="mute"]').check()
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),saveKey),raw)
+  const backupPending=page.waitForEvent('download')
+  await click('export-corrupt')
+  assert.equal(await readFile(await (await backupPending).path(),'utf8'),raw)
+  page.once('dialog',event=>event.dismiss())
+  await click('new-save')
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),saveKey),raw)
+  page.once('dialog',event=>event.accept())
+  await file.setInputFiles({name:'save.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(saveData))})
+  await page.getByText('自動保存オン',{exact:true}).waitFor()
+  assert.equal(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).cleared,saveKey),1)
+  if(label==='desktop'){
+   await page.evaluate(([key,bytes])=>localStorage.setItem(key,bytes),[saveKey,raw])
+   await page.reload()
+   await nav('settings')
+   page.once('dialog',event=>event.accept())
+   await click('new-save')
+   assert.equal(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).cleared,saveKey),0)
+  }
   assert.deepEqual(errors,[])
   console.log(`OK ${label} ${width}×${height}`)
   await context.close()

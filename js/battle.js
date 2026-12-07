@@ -28,7 +28,7 @@ export function heal(b,a,t,amount){
 }
 export function act(b,a){
  const allies=b.units.filter(x=>x.side===a.side&&x.hp>0), enemies=b.units.filter(x=>x.side!==a.side&&x.hp>0)
- const t=target(enemies), sp=species[a.kind], power=1+(a.form-1)*.15+((a.skillLevel||1)-1)*.13
+ const t=target(enemies), sp=species[a.kind], power=1+(a.form-1)*.15+((a.skillLevel||1)-1)*.16
  if(!t)return
  if(++a.actions%3!==0){hit(b,a,t,1,'hit');return}
  b.events.push({from:a.key,to:a.key,type:'cast',label:spellFor(a)})

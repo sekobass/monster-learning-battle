@@ -1,5 +1,5 @@
 import {species,elements,gear,slots,stages,areas,themes,skillText,spellFor} from './data.js'
-import {starter,stats,xpNeeded,trainingCost,train,evolve,evolveCost,upgradeSkill,summon,equip,teamFor,issueBattle,settle,decode,load,save} from './game.js'
+import {fresh,ProtectedSaveError,starter,stats,xpNeeded,trainingCost,train,evolve,evolveCost,upgradeSkill,summon,equip,teamFor,issueBattle,settle,decode,load,save} from './game.js'
 import {makeBattle,tick,affinity} from './battle.js'
 import {categories,draw,answerQuestion,csv,shuffle} from './study.js'
 import {art,icon} from './art.js'
@@ -8,7 +8,7 @@ const app=document.querySelector('#app')
 const loaded=load(localStorage)
 let state=loaded.state, page='home', selectedStage=Math.min(50,state.cleared+1), selectedMonster=null, detailTab='育成', filter='', areaFilter=Math.min(4,Math.floor(state.cleared/10))
 let battle=null,ticket=null,reward=null,frame,lastFrame,problem=null,feedback=null,hintUsed=false,studyStart=0
-let toastTimer,saveError=loaded.error,audio
+let toastTimer,saveError=loaded.error,protectedSave=loaded.raw,audio
 const nav=[['home','ホーム'],['adventure','冒険'],['team','チーム編成'],['monsters','モンスター'],['summon','召喚'],['study','修行'],['dex','図鑑'],['records','学習記録'],['settings','設定']]
 const titles={...Object.fromEntries(nav),detail:'モンスター詳細',battle:'オートバトル',result:'戦闘結果'}
 const resources={gold:'ゴールド',stones:'通常召喚石',rare:'レア召喚石',material:'進化素材',xp:'経験値'}
@@ -24,12 +24,29 @@ const badge=el=>`<span class="element e${elements.indexOf(el)}"><i></i>${el}</sp
 const value=m=>`data-id="${m.id}"`
 const heading=(label,title,sub='')=>`<header class="page-heading"><div class="eyebrow">${label}</div><h1>${title}</h1>${sub?`<p>${sub}</p>`:''}</header>`
 function persist(){
+ if(typeof protectedSave==='string')return
  try{save(localStorage,state);saveError=false}
- catch{saveError=true;toast('自動保存できません。設定からセーブを書き出せます。')}
+ catch(error){
+  saveError=true
+  if(error instanceof ProtectedSaveError){
+   protectedSave=error.raw
+   if(page==='settings')render()
+   toast('保存を一時停止しました。設定で元のデータを確認できます。')
+  }else toast('自動保存できません。設定からセーブを書き出せます。')
+ }
  const indicator=document.querySelector('.saved')
- if(indicator)indicator.innerHTML=saveIndicator()
+ if(indicator)indicator.textContent=saveIndicator()
 }
-const saveIndicator=()=>saveError?'保存エラー':'自動保存オン'
+const saveIndicator=()=>typeof protectedSave==='string'?'保存を保護中':saveError?'保存エラー':'自動保存オン'
+function replaceSave(incoming){
+ try{save(localStorage,incoming,{replaceCorrupt:true})}
+ catch{toast('保存できませんでした。元の状態を維持しています。');return false}
+ state=incoming;protectedSave=undefined;saveError=false
+ problem=null;feedback=null;battle=null;ticket=null;reward=null
+ cancelAnimationFrame(frame)
+ selectedStage=Math.min(50,state.cleared+1);areaFilter=Math.floor((selectedStage-1)/10)
+ go('home');return true
+}
 function toast(text){
  const node=document.querySelector('#toast')
  node.textContent=text;node.classList.add('visible')
@@ -95,7 +112,7 @@ function adventure(){
  const stage=stages[selectedStage-1]||stages[0], allies=teamFor(state)
  return `${heading('ADVENTURE','冒険','ステージを選び、敵の編成を確認してから挑戦しましょう。')}<div class="tabs">${areas.map((a,i)=>btn(a,'region',`data-id="${i}"`,areaFilter===i?'selected':'')).join('')}</div>
  <div class="split"><section class="panel padded"><h2>${areas[areaFilter]}</h2><p class="muted">攻略テーマ　${themes[areaFilter]}</p><div class="stage-grid">${stages.filter(x=>x.area===areaFilter).map(x=>btn(`<b>${String(x.number).padStart(2,'0')}</b><small>${x.number<=state.cleared?'クリア':x.boss|| (x.number>state.cleared+1?'未解放':'挑戦可能')}</small>`,'stage',`data-id="${x.number}"`,`stage ${stage===x?'selected':''} ${x.number>state.cleared+1?'locked':''}`)).join('')}</div></section>
- <section class="panel padded"><div class="eyebrow">STAGE ${String(stage.number).padStart(2,'0')}　${stage.boss}</div><h2>敵の編成</h2><div class="enemy-list">${stage.enemies.map(m=>`<div>${art(m.kind,m.form,true)}<div><strong>${name(m)} ${badge(sp(m).element)}</strong><small>${m.pos<2?'前衛':'後衛'} · Lv.${m.level} · ${spellFor(m)}　${skillText[sp(m).skill]}</small></div></div>`).join('')}</div>
+ <section class="panel padded"><div class="eyebrow">STAGE ${String(stage.number).padStart(2,'0')}　${stage.boss}</div><h2>敵の編成</h2><div class="enemy-list">${stage.enemies.map(m=>`<div>${art(m.kind,m.form,true)}<div><strong>${name(m)} ${badge(sp(m).element)}</strong><small>${m.pos<2?'前衛':'後衛'} · Lv.${m.level} · ${spellFor(m)} Lv.${m.skillLevel}　${skillText[sp(m).skill]}</small></div></div>`).join('')}</div>
  <h3>味方チーム</h3><p class="muted">${allies.map(m=>`${name(m)}（${m.pos<2?'前':'後'}）`).join('、')||'仲間を選択するとチームが編成されます。'}</p><div class="row">${link('編成を確認','team')}${!state.monsters.length?btn('最初の仲間を選ぶ','starter-dialog','','primary'):btn(stage.number<=state.cleared?'再挑戦':'戦闘開始','battle-start',stage.number>state.cleared+1||!allies.length?'disabled':'','primary')}</div></section></div>`
 }
 function team(){
@@ -131,9 +148,9 @@ function study(){
  return `${heading('TRAINING','修行','自分のペースで問題を解き、仲間の育成に役立つ報酬を獲得しましょう。')}<div class="study-layout"><section class="panel padded study-card">
  <div class="row between"><label>出題レベル <select data-field="level" ${problem&&!feedback?'disabled':''}>${Array.from({length:10},(_,i)=>`<option value="${i+1}" ${state.study.level===i+1?'selected':''}>Lv.${i+1}</option>`).join('')}</select></label>${link('学習記録','records')}</div>
  ${!problem?`<div class="study-intro">${icon('study',54)}<h2>修行をはじめる</h2><p>時間制限はありません。読み上げやヒントも利用できます。</p>${btn('問題を出す','question','','primary')}</div>`:
- `<div class="question"><div class="eyebrow">Lv.${problem.level}　${problem.category}</div><h2>${problem.prompt}</h2><div class="row">${btn('読み上げ','speak')}${btn('ヒント','hint',feedback?'disabled':'')}</div>${hintUsed?`<p class="tip">${problem.hint}</p>`:''}<div class="answers">${problem.options.map((o,i)=>btn(`<b>${i+1}</b> ${o}`,'answer',`data-id="${i}" ${feedback?'disabled':''}`,feedback&&o===problem.answer?'correct':'')).join('')}</div>
- ${feedback?`<div class="tip ${feedback.correct?'good':''}"><strong>${feedback.correct?'正解！':'もう一歩でした'}</strong><p>${problem.explanation}</p>${Object.keys(feedback.reward).length?`<p>${rewardText(feedback.reward)}</p>`:''}</div><div class="row">${btn('次の問題','question','','primary')}${!feedback.correct?btn('この問題に再挑戦','retry'):''}</div>`:''}</div>`}
- </section><aside class="panel padded"><h3>学習報酬</h3><div class="stat-grid">${[['1問正解','100 G'],['3問ごと','通常召喚石'],['5問ごと','進化素材'],['10問ごと','レア召喚石']].map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('')}</div><p class="muted">各問題の報酬は初めて正解したときに獲得できます。</p></aside></div>`
+ `<div class="question"><div class="eyebrow">Lv.${problem.level}　${problem.category}　${problem.type==='fixed'?'固定問題':'動的問題'}</div><h2>${problem.prompt}</h2><div class="row">${btn('読み上げ','speak')}${btn('ヒント','hint',feedback?'disabled':'')}</div>${hintUsed?`<p class="tip">${problem.hint}</p>`:''}<div class="answers">${problem.options.map((o,i)=>btn(`<b>${i+1}</b> ${o}`,'answer',`data-id="${i}" ${feedback?'disabled':''}`,feedback&&o===problem.answer?'correct':'')).join('')}</div>
+ ${feedback?`<div class="tip ${feedback.correct?'good':''}"><strong>${feedback.correct?'正解！':'もう一歩でした'}</strong><p>${problem.explanation}</p>${Object.keys(feedback.reward).length?`<p>${studyRewardText(feedback.reward)}</p>`:feedback.correct?'<p>復習の正解として学習記録に追加しました。</p>':''}</div><div class="row">${btn('次の問題','question','','primary')}${!feedback.correct?btn('この問題に再挑戦','retry'):''}</div>`:''}</div>`}
+ </section><aside class="panel padded"><h3>学習報酬</h3><div class="stat-grid">${[['正解報酬','100 G ＋ 編成中の経験値'],['3問ごと','通常召喚石'],['5問ごと','進化素材'],['10問ごと','レア召喚石'],['3・14・28問','修行装備']].map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('')}</div><p class="muted">同じ問題の正解報酬は1回です。動的問題は考え方の異なる復習で最大2回、25 Gを受け取れます。</p></aside></div>`
 }
 function records(){
  const r=state.study.records, first=r.filter(x=>x.first), correct=first.filter(x=>x.correct).length
@@ -145,9 +162,13 @@ function records(){
  <section class="panel padded section"><h2>日別の履歴</h2><div class="stat-grid">${dates.map(d=>`<div><span>${d}</span><b>${r.filter(x=>x.date===d).length}回答</b></div>`).join('')||'<p>記録はまだありません。</p>'}</div>${btn('CSVを出力','csv')}</section>`
 }
 function settings(){
- return `${heading('SETTINGS','設定')}<div class="split"><section class="panel padded"><h2>サウンド</h2><div class="action-stack"><label>音量 <input type="range" min="0" max="100" value="${Math.round(state.volume*100)}" data-field="volume"></label><label><input type="checkbox" data-field="mute" ${state.mute?'checked':''}> 消音</label></div></section><section class="panel padded"><h2>セーブデータ</h2><p>このブラウザに自動保存されます。バックアップの書き出しと読み込みができます。</p><div class="row">${btn('エクスポート','export')}${btn('インポート','import')}<input type="file" accept=".json,application/json" data-field="file" hidden></div></section></div>`
+ return `${heading('SETTINGS','設定')}<div class="split"><section class="panel padded"><h2>サウンド</h2><div class="action-stack"><label>音量 <input type="range" min="0" max="100" value="${Math.round(state.volume*100)}" data-field="volume"></label><label><input type="checkbox" data-field="mute" ${state.mute?'checked':''}> 消音</label></div></section><section class="panel padded"><h2>セーブデータ</h2><p>このブラウザに自動保存されます。バックアップの書き出しと読み込みができます。</p>${typeof protectedSave==='string'?`<p class="tip">読み込めないセーブを保護しています。元データを保存したうえで、バックアップを読み込むか新規開始を選べます。</p><div class="row">${btn('元データをダウンロード','export-corrupt')}${btn('新規開始','new-save')}</div>`:''}<div class="row">${btn('エクスポート','export')}${btn('インポート','import')}<input type="file" accept=".json,application/json" data-field="file" hidden></div></section></div>`
 }
 const rewardText=r=>Object.entries(r).filter(([k,v])=>resources[k]&&v).map(([k,v])=>`${resources[k]} +${nfmt(v)}`).join('　')
+function studyRewardText(r){
+ return [rewardText(r),r.studyXp?`編成中の仲間に経験値 合計+${nfmt(r.studyXp)}`:'',
+  r.levels?`レベルアップ 計${r.levels}回`:'',r.item?`装備「${r.item}」を獲得`:''].filter(Boolean).join('　')
+}
 function battlefield(){
  const stage=stages[ticket.stage-1]
  return `${heading('AUTO BATTLE',`ステージ ${stage.number}　${areas[stage.area]}`)}
@@ -314,6 +335,12 @@ document.addEventListener('click',event=>{
   persist();render();break
  case 'csv':download('monster-tamers-study.csv',csv(state.study.records),'text/csv;charset=utf-8');break
  case 'export':download('monster-tamers-save.json',JSON.stringify(state,null,2),'application/json');break
+ case 'export-corrupt':
+  if(typeof protectedSave==='string')download('monster-tamers-original.json',protectedSave,'application/json')
+  break
+ case 'new-save':
+  if(typeof protectedSave==='string'&&confirm('保護中のセーブを新しいデータに置き換えますか？')&&replaceSave(fresh()))toast('新しいゲームを開始しました')
+  break
  case 'import':document.querySelector('[data-field="file"]').click();break
  }
 })
@@ -343,13 +370,11 @@ document.addEventListener('change',async event=>{
   try{
    const incoming=decode(await file.text())
    if(!confirm('現在のセーブを読み込んだデータで置き換えますか？'))return
-   state=incoming;problem=null;feedback=null;battle=null;ticket=null;reward=null
-   cancelAnimationFrame(frame);selectedStage=Math.min(50,state.cleared+1);areaFilter=Math.floor((selectedStage-1)/10)
-   persist();go('home');toast('セーブを読み込みました')
+   if(replaceSave(incoming))toast('セーブを読み込みました')
   }catch{toast('対応していない、または破損したセーブデータです')}
   break
  }
  }
 })
 render()
-if(loaded.error)toast('セーブを読み込めなかったため、設定から有効なバックアップを復元できます。')
+if(loaded.error)toast('セーブの読み込みに失敗しました。設定で元データの保護と復元を確認できます。')

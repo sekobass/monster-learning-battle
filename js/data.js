@@ -25,12 +25,18 @@ export const areas=['始まりの草原','魔物の森','灼熱の火山','氷�
 export const themes=['基本操作','属性相性','防御と回復','特殊スキル','総合戦略']
 export const slots=['武器','防具','アクセサリー']
 const gearNames=[['木枝の杖','風切りの短剣','流水の槍','竜牙の剣','熔岩の大斧','月影の弓','雷鳴の槌','白銀の騎槍','星喰らいの鎌','暁の聖剣'],['旅人の外套','樹皮のベスト','青鱗の胸当て','風紋の鎧','黒曜の盾','月鋼の鎧','雪原の毛皮','輝晶の甲冑','竜王の鱗鎧','天穹の大盾'],['琥珀の指輪','潮騒の耳飾り','羽根のお守り','琉璃の首輪','火精の宝珠','宵闇の印章','霜花の腕輪','朝星の冠','双月の護符','太陽の勲章']]
-export const gear=gearNames.flatMap((names,slot)=>names.map((name,i)=>({id:slot*10+i,slot,name,rarity:i<4?'通常':i<8?'希少':'伝説',bonus:slot===0?{atk:3+i*2,crit:i%3*.02}:slot===1?{def:2+i*1.5,hp:12+i*5}:{hp:8+i*5,speed:.04+i*.012,crit:i*.008}})))
+const standardGear=gearNames.flatMap((names,slot)=>names.map((name,i)=>({id:slot*10+i,slot,name,rarity:i<4?'通常':i<8?'希少':'伝説',bonus:slot===0?{atk:3+i*2,crit:i%3*.02}:slot===1?{def:2+i*1.5,hp:12+i*5}:{hp:8+i*5,speed:.04+i*.012,crit:i*.008}})))
+export const studyGear=[
+ {id:30,slot:0,name:'修行の木剣',rarity:'修行',milestone:3,bonus:{atk:9,crit:.04}},
+ {id:31,slot:1,name:'探究者の胸当て',rarity:'修行',milestone:14,bonus:{hp:82,def:18}},
+ {id:32,slot:2,name:'賢者の紋章',rarity:'修行',milestone:28,bonus:{hp:55,speed:.21,crit:.08}}
+]
+export const gear=[...standardGear,...studyGear]
 const lineups=[[6,0,2,4,10],[7,4,2,5,9],[6,0,8,1,9],[7,3,2,10,4],[6,11,8,5,10],[0,7,1,9,3],[4,6,5,10,8],[3,7,2,11,9],[11,6,10,1,5],[7,0,8,9,11]]
 const areaLineups=[[6,4,2,0,10],[7,4,5,2,9],[6,0,8,1,9],[7,3,2,10,4],[6,11,8,5,10]]
 export const stages=Array.from({length:50},(_,i)=>{
  const number=i+1, area=Math.floor(i/10), boss=number===50?'最終ボス':number%10===0?'エリアボス':number%5===0?'中ボス':''
  const count=i===0?2:i<4?3:i<9?4:5
  const roster=i===0?[4,10]:boss?(number%10===0?areaLineups[area]:lineups[(4+area)%10]):lineups[(i+area*3)%10]
- return {number,area,boss,enemies:roster.slice(0,count).map((kind,pos)=>({kind,pos,level:Math.max(1,Math.round(number*.77)+(boss?2:0)-(i<4?2:0)),form:number>=39+pos*2?3:number>=20+pos?2:1,boss:Boolean(boss&&pos===0)}))}
+ return {number,area,boss,enemies:roster.slice(0,count).map((kind,pos)=>({kind,pos,level:Math.min(50,Math.max(1,Math.round(number*.77)+Math.floor(Math.max(0,number-15)*.34)+(boss?2:0)-(i<4?2:0))),form:number>=36+pos*2?3:number>=17+pos?2:1,skillLevel:Math.min(5,1+Math.floor(Math.max(0,number-12)/9)+(boss&&number>=20?1:0)),boss:Boolean(boss&&pos===0)}))}
 })

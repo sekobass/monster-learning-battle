@@ -1,13 +1,13 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {species,gear,stages} from '../js/data.js'
-import {fresh,starter,monster,summon,stats,equip,evolve,issueBattle,settle,decode,save,load} from '../js/game.js'
+import {fresh,starter,monster,summon,stats,equip,evolve,issueBattle,settle,decode,save,load,saveKey,ProtectedSaveError} from '../js/game.js'
 import {affinity,damage,target,makeBattle,tick,act,heal} from '../js/battle.js'
 import {fixed,dynamicQuestion,draw,answerQuestion,categories} from '../js/study.js'
 
 const rng=()=>.5
 test('全ステージ、装備、進化形態とボスのデータ',()=>{
- assert.equal(stages.length,50);assert.equal(gear.length,30);assert.equal(species.flatMap(s=>s.names).length,36)
+ assert.equal(stages.length,50);assert.equal(gear.length,33);assert.equal(species.flatMap(s=>s.names).length,36)
  assert.equal(stages.filter(s=>s.boss).length,10);assert.equal(stages.at(-1).boss,'最終ボス')
 })
 test('属性相性、クリティカル、軽減と防御',()=>{
@@ -101,12 +101,18 @@ test('固定200問の分野内訳、選択肢の一意性、動的問題の判�
    assert.ok(answerQuestion(s,d,d.answer).correct)
   }
  }
- const s=fresh(), draws=Array.from({length:12},()=>draw(s,rng));assert.equal(draws.filter(q=>q.id.startsWith('d-')).length,4)
+ const s=fresh(), draws=Array.from({length:12},()=>draw(s,rng));assert.equal(draws.filter(q=>q.type==='dynamic').length,4)
 })
 test('セーブ往復と破損データの復旧',()=>{
  const values=new Map(), storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}
  const s=fresh();starter(s,0);answerQuestion(s,fixed[0],fixed[0].answer);save(storage,s)
  assert.deepEqual(load(storage),{state:s,error:false})
  assert.throws(()=>decode('{'));assert.throws(()=>decode(JSON.stringify({...s,team:[99]})))
- storage.setItem('monster-tamers-v1','{"version":1}');assert.deepEqual(load(storage),{state:fresh(),error:true})
+ const raw='{"version":1}'
+ storage.setItem(saveKey,raw)
+ assert.deepEqual(load(storage),{state:fresh(),error:true,raw})
+ assert.throws(()=>save(storage,s),ProtectedSaveError)
+ assert.equal(storage.getItem(saveKey),raw)
+ save(storage,s,{replaceCorrupt:true})
+ assert.deepEqual(load(storage),{state:s,error:false})
 })
