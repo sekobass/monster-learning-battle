@@ -81,16 +81,33 @@ export function issueBattle(s,stage){
 export function settle(s,ticket,outcome){
  if(!ticket||ticket.serial!==s.battleSerial||ticket.serial<=s.settled)return null
  s.settled=ticket.serial
+ delete s.victoryQuiz
  if(outcome!=='win')return {gold:0,xp:0}
  const stage=ticket.stage, first=stage>s.cleared, times=s.replays[stage]||0
- const reward=first?{gold:150+stage*10,xp:38+stage*7,stones:stage%2===0?1:0,rare:stage%5===0?1:0,material:stage%2===0?1:0}:{gold:times<3?32+stage*2:0,xp:times<3?20+stage*2:0}
+ const cap=32+stage*2, replayBudget=Math.max(0,(3-times)*cap-(s.replayBonus?.[stage]||0))
+ const reward=first?{gold:150+stage*10,xp:38+stage*7,stones:stage%2===0?1:0,rare:stage%5===0?1:0,material:stage%2===0?1:0}:{gold:Math.min(cap,replayBudget),xp:times<3?20+stage*2:0}
  if(first){
   s.cleared=stage
   if(stage<=30){const item=((stage-1)%3)*10+Math.floor((stage-1)/3);if(!s.items.includes(item))s.items.push(item)}
  }else s.replays[stage]=times+1
  for(const k of ['gold','stones','rare','material'])s[k]+=reward[k]||0
  for(const m of s.monsters)if(ticket.team.includes(m.id))xp(m,reward.xp)
+ if(reward.gold>0&&(first||replayBudget>=reward.gold*2)){
+  s.victoryQuiz={serial:ticket.serial,gold:reward.gold,used:false,...(first?{}:{stage})}
+ }
  return {...reward,first}
+}
+export function settleVictoryQuiz(s,ticket,correct){
+ const quiz=s.victoryQuiz
+ if(!ticket||!quiz||quiz.used||quiz.serial!==ticket.serial||quiz.serial!==s.settled||quiz.serial!==s.battleSerial)return null
+ quiz.used=true
+ const gold=correct?quiz.gold:0
+ if(gold&&quiz.stage){
+  s.replayBonus??={}
+  s.replayBonus[quiz.stage]=(s.replayBonus[quiz.stage]||0)+gold
+ }
+ s.gold+=gold
+ return gold
 }
 const integer=(n,min,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=min&&n<=max
 const recordValid=r=>r&&typeof r.id==='string'&&(r.identity===undefined||typeof r.identity==='string')&&(r.family===undefined||typeof r.family==='string'&&typeof r.variant==='string')&&(r.practice===undefined||r.practice===true&&r.rewarded&&typeof r.family==='string')&&typeof r.category==='string'&&integer(r.level,1,10)&&typeof r.correct==='boolean'&&typeof r.first==='boolean'&&typeof r.rewarded==='boolean'&&/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&integer(r.seconds,0)&&typeof r.hint==='boolean'
@@ -107,6 +124,9 @@ export function decode(json){
  ||!Array.isArray(s.team)||s.team.length!==5||!s.team.every(id=>id===null||s.monsters.some(m=>m.id===id))
  ||new Set(s.team.filter(Boolean)).size!==s.team.filter(Boolean).length
  ||!s.study||!integer(s.study.level,1,10)||!integer(s.study.draws,0)||!Array.isArray(s.study.window)||s.study.window.length>10||!s.study.window.every(x=>typeof x==='boolean')||!Array.isArray(s.study.records)||!s.study.records.every(recordValid))throw Error('対応していない、または破損したセーブデータです。')
+ if(s.victoryQuiz!==undefined&&(!s.victoryQuiz||s.victoryQuiz.serial!==s.settled||!integer(s.victoryQuiz.gold,1,650)||typeof s.victoryQuiz.used!=='boolean'||(s.victoryQuiz.stage!==undefined&&!integer(s.victoryQuiz.stage,1,s.cleared))))throw Error('戦闘報酬のデータが破損しています。')
+ if(s.replayBonus!==undefined&&(!s.replayBonus||typeof s.replayBonus!=='object'||Array.isArray(s.replayBonus)||!Object.entries(s.replayBonus).every(([stage,v])=>integer(Number(stage),1,s.cleared)&&integer(v,0,(32+Number(stage)*2)*3))))throw Error('周回報酬のデータが破損しています。')
+ if(['reduceEffects','skipCommandHelp'].some(key=>s[key]!==undefined&&typeof s[key]!=='boolean'))throw Error('演出設定が破損しています。')
  const equipped=s.monsters.flatMap(m=>m.items.filter(id=>id!==null))
  if(new Set(equipped).size!==equipped.length)throw Error('装備データが重複しています。')
  // Honor milestones already earned by saves created before study gear existed.

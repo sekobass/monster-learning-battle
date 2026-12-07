@@ -1,16 +1,19 @@
 import {species,elements,gear,slots,stages,areas,themes,skillText,spellFor} from './data.js'
-import {fresh,ProtectedSaveError,starter,stats,xpNeeded,trainingCost,train,evolve,evolveCost,upgradeSkill,summon,equip,teamFor,issueBattle,settle,decode,load,save} from './game.js'
-import {makeBattle,tick,affinity} from './battle.js'
+import {fresh,ProtectedSaveError,starter,stats,xpNeeded,trainingCost,train,evolve,evolveCost,upgradeSkill,summon,equip,teamFor,issueBattle,settle,settleVictoryQuiz,decode,load,save} from './game.js'
+import {makeBattle,tick,affinity,findUnit,selectEnemy,useCommand} from './battle.js'
 import {categories,draw,answerQuestion,csv,shuffle} from './study.js'
 import {art,icon} from './art.js'
+import {arenaView,updateArena,battleEffect,commandNote} from './arena.js'
+import {makePreparation,canAnswer,answerPreparation,initialCP} from './preparation.js'
 
 const app=document.querySelector('#app')
 const loaded=load(localStorage)
 let state=loaded.state, page='home', selectedStage=Math.min(50,state.cleared+1), selectedMonster=null, detailTab='育成', filter='', areaFilter=Math.min(4,Math.floor(state.cleared/10))
 let battle=null,ticket=null,reward=null,frame,lastFrame,problem=null,feedback=null,hintUsed=false,studyStart=0
+let preparation=null,bonusFeedback=null
 let toastTimer,saveError=loaded.error,protectedSave=loaded.raw,audio
 const nav=[['home','ホーム'],['adventure','冒険'],['team','チーム編成'],['monsters','モンスター'],['summon','召喚'],['study','修行'],['dex','図鑑'],['records','学習記録'],['settings','設定']]
-const titles={...Object.fromEntries(nav),detail:'モンスター詳細',battle:'オートバトル',result:'戦闘結果'}
+const titles={...Object.fromEntries(nav),detail:'モンスター詳細',battle:'指揮バトル',prepare:'戦闘準備',result:'戦闘結果'}
 const resources={gold:'ゴールド',stones:'通常召喚石',rare:'レア召喚石',material:'進化素材',xp:'経験値'}
 const resourceIcons={gold:'coin',stones:'summon',rare:'summon',material:'evolve'}
 const sp=m=>species[m.kind]
@@ -42,7 +45,7 @@ function replaceSave(incoming){
  try{save(localStorage,incoming,{replaceCorrupt:true})}
  catch{toast('保存できませんでした。元の状態を維持しています。');return false}
  state=incoming;protectedSave=undefined;saveError=false
- problem=null;feedback=null;battle=null;ticket=null;reward=null
+ problem=null;feedback=null;battle=null;ticket=null;reward=null;preparation=null;bonusFeedback=null
  cancelAnimationFrame(frame)
  selectedStage=Math.min(50,state.cleared+1);areaFilter=Math.floor((selectedStage-1)/10)
  go('home');return true
@@ -57,7 +60,9 @@ function tone(type='win'){
  try{
   audio ||= new AudioContext()
   if(audio.state==='suspended')void audio.resume().catch(()=>{})
-  const frequencies=type==='loss'?[310,246]:type==='hit'?[170]:[392,523,659]
+  const voices={loss:[310,246],hit:[130],magic:[520,680],blast:[95,58],heal:[480,660,830],
+   shield:[220,330],warning:[250,250],ultimate:[180,360,720,920],win:[392,523,659]}
+  const frequencies=voices[type]||voices.win
   frequencies.forEach((f,i)=>{
    const osc=audio.createOscillator(), gain=audio.createGain(), time=audio.currentTime+i*.09
    osc.frequency.value=f;gain.gain.setValueAtTime(state.volume*.12,time);gain.gain.exponentialRampToValueAtTime(.001,time+.15)
@@ -71,15 +76,21 @@ function download(name,text,type){
 }
 function go(next){
  if(page==='battle'&&battle&&!battle.result){toast('戦闘が終わるまでお待ちください。');return}
- if(page==='study'&&next!=='study'){window.speechSynthesis?.cancel();problem=null;feedback=null}
+ if(['study','prepare','result'].includes(page)&&next!==page&&next!=='prepare'){window.speechSynthesis?.cancel();problem=null;feedback=null}
  if(next==='team'&&state.tutorial===1){state.tutorial=2;persist()}
  page=next;render();window.scrollTo(0,0)
 }
 function render(){
+ if(page==='battle'){
+  document.querySelector('#toast').classList.remove('visible')
+  app.innerHTML=`<main id="content" class="combat-main">${arenaView(battle,stages[ticket.stage-1],{reduced:state.reduceEffects,tutorial:state.tutorial!==-1&&!state.skipCommandHelp})}</main>`
+  updateArena(battle)
+  return
+ }
  app.innerHTML=`<div class="shell">
  <aside class="sidebar"><button class="brand" data-action="nav" data-to="home"><span class="crest">${icon('monsters',23)}</span><span>モンスターテイマーズ<small>MONSTER TAMERS</small></span></button>
  <div class="nav-caption">冒険者メニュー</div>
- <nav aria-label="メインメニュー">${nav.map(([id,label])=>`<button data-action="nav" data-to="${id}" class="nav-link ${(id===page||id==='monsters'&&page==='detail'||id==='adventure'&&['battle','result'].includes(page))?'active':''}">${icon(id,19)}<span>${label}</span></button>`).join('')}</nav>
+ <nav aria-label="メインメニュー">${nav.map(([id,label])=>`<button data-action="nav" data-to="${id}" class="nav-link ${(id===page||id==='monsters'&&page==='detail'||id==='adventure'&&['prepare','battle','result'].includes(page))?'active':''}">${icon(id,19)}<span>${label}</span></button>`).join('')}</nav>
  <div class="sidebar-bottom"><span class="save-dot"></span><span class="saved">${saveIndicator()}</span></div></aside>
  <div class="workspace"><header class="topbar"><div class="crumb">${icon('home',16)} <span>テイマーギルド</span><span class="slash">/</span><strong>${titles[page]}</strong></div><div class="wallet">${Object.entries(resourceIcons).map(([key,i])=>`<span class="currency ${key}" title="${resources[key]}" aria-label="${resources[key]} ${state[key]}">${icon(i,16)} <b>${nfmt(state[key])}</b></span>`).join('')}</div></header>
  <main id="content">${views[page]()}</main>
@@ -144,12 +155,26 @@ const lore=['成長するほど翼が熱を帯び、尾に小さな火をとも�
 function dex(){
  return `${heading('BESTIARY','モンスター図鑑','12系統、36種類の進化形態を収録。')}<div class="row section">${btn('属性相性表','affinity')}</div><div class="monster-grid">${species.flatMap(s=>s.names.map((label,i)=>`<button class="panel monster-card" data-action="dex-card" data-id="${s.id}" data-form="${i+1}"><div class="monster-art e${elements.indexOf(s.element)}">${badge(s.element)}${art(s.id,i+1)}<span>形態 ${i+1}</span></div><div class="monster-label"><strong>${label}</strong><small>${s.family} · ${s.role}</small></div></button>`)).join('')}</div>`
 }
+function questionCard(next=''){
+ return `<div class="question"><div class="eyebrow">Lv.${problem.level}　${problem.category}　${problem.type==='fixed'?'固定問題':'動的問題'}</div><h2>${problem.prompt}</h2><div class="row">${btn('読み上げ','speak')}${btn('ヒント','hint',feedback?'disabled':'')}</div>${hintUsed?`<p class="tip">${problem.hint}</p>`:''}<div class="answers">${problem.options.map((o,i)=>btn(`<b>${i+1}</b> ${o}`,'answer',`data-id="${i}" ${feedback?'disabled':''}`,feedback&&o===problem.answer?'correct':'')).join('')}</div>
+ ${feedback?`<div class="tip ${feedback.correct?'good':''}"><strong>${feedback.correct?'正解！':'もう一歩でした'}</strong><p>${problem.explanation}</p>${Object.keys(feedback.reward).length?`<p>${studyRewardText(feedback.reward)}</p>`:feedback.correct?'<p>復習の正解として学習記録に追加しました。</p>':''}</div>${next}`:''}</div>`
+}
+function prepare(){
+ const left=preparation.limit-preparation.answered.size
+ const stage=stages[preparation.stage-1]
+ return `${heading('MISSION PREPARATION',`ステージ ${stage.number}　戦闘準備`,'正解するごとに指揮ポイントが1増えます。途中からでも出撃できます。')}
+ <section class="panel padded combat-quiz">
+ <div class="prep-status"><span>回答 <b>${preparation.answered.size} / ${preparation.limit}</b>　正解 <b>${preparation.correct}</b></span>
+ <strong>${icon('summon',21)} <span data-prep-cp>${initialCP(preparation.correct)} CP</span></strong></div>
+ ${questionCard(left?btn('次の問題','question','','primary'):'')}
+ <div class="row section">${btn(preparation.answered.size?'このCPで出撃':'スキップして出撃','deploy','','primary')}${link('冒険に戻る','adventure')}</div></section>`
+}
 function study(){
  return `${heading('TRAINING','修行','自分のペースで問題を解き、仲間の育成に役立つ報酬を獲得しましょう。')}<div class="study-layout"><section class="panel padded study-card">
  <div class="row between"><label>出題レベル <select data-field="level" ${problem&&!feedback?'disabled':''}>${Array.from({length:10},(_,i)=>`<option value="${i+1}" ${state.study.level===i+1?'selected':''}>Lv.${i+1}</option>`).join('')}</select></label>${link('学習記録','records')}</div>
  ${!problem?`<div class="study-intro">${icon('study',54)}<h2>修行をはじめる</h2><p>時間制限はありません。読み上げやヒントも利用できます。</p>${btn('問題を出す','question','','primary')}</div>`:
- `<div class="question"><div class="eyebrow">Lv.${problem.level}　${problem.category}　${problem.type==='fixed'?'固定問題':'動的問題'}</div><h2>${problem.prompt}</h2><div class="row">${btn('読み上げ','speak')}${btn('ヒント','hint',feedback?'disabled':'')}</div>${hintUsed?`<p class="tip">${problem.hint}</p>`:''}<div class="answers">${problem.options.map((o,i)=>btn(`<b>${i+1}</b> ${o}`,'answer',`data-id="${i}" ${feedback?'disabled':''}`,feedback&&o===problem.answer?'correct':'')).join('')}</div>
- ${feedback?`<div class="tip ${feedback.correct?'good':''}"><strong>${feedback.correct?'正解！':'もう一歩でした'}</strong><p>${problem.explanation}</p>${Object.keys(feedback.reward).length?`<p>${studyRewardText(feedback.reward)}</p>`:feedback.correct?'<p>復習の正解として学習記録に追加しました。</p>':''}</div><div class="row">${btn('次の問題','question','','primary')}${!feedback.correct?btn('この問題に再挑戦','retry'):''}</div>`:''}</div>`}
+ questionCard(`<div class="row">${btn('次の問題','question','','primary')}${!feedback?.correct?btn('この問題に再挑戦','retry'):''}</div>`)}
+
  </section><aside class="panel padded"><h3>学習報酬</h3><div class="stat-grid">${[['正解報酬','100 G ＋ 編成中の経験値'],['3問ごと','通常召喚石'],['5問ごと','進化素材'],['10問ごと','レア召喚石'],['3・14・28問','修行装備']].map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('')}</div><p class="muted">同じ問題の正解報酬は1回です。動的問題は考え方の異なる復習で最大2回、25 Gを受け取れます。</p></aside></div>`
 }
 function records(){
@@ -162,79 +187,65 @@ function records(){
  <section class="panel padded section"><h2>日別の履歴</h2><div class="stat-grid">${dates.map(d=>`<div><span>${d}</span><b>${r.filter(x=>x.date===d).length}回答</b></div>`).join('')||'<p>記録はまだありません。</p>'}</div>${btn('CSVを出力','csv')}</section>`
 }
 function settings(){
- return `${heading('SETTINGS','設定')}<div class="split"><section class="panel padded"><h2>サウンド</h2><div class="action-stack"><label>音量 <input type="range" min="0" max="100" value="${Math.round(state.volume*100)}" data-field="volume"></label><label><input type="checkbox" data-field="mute" ${state.mute?'checked':''}> 消音</label></div></section><section class="panel padded"><h2>セーブデータ</h2><p>このブラウザに自動保存されます。バックアップの書き出しと読み込みができます。</p>${typeof protectedSave==='string'?`<p class="tip">読み込めないセーブを保護しています。元データを保存したうえで、バックアップを読み込むか新規開始を選べます。</p><div class="row">${btn('元データをダウンロード','export-corrupt')}${btn('新規開始','new-save')}</div>`:''}<div class="row">${btn('エクスポート','export')}${btn('インポート','import')}<input type="file" accept=".json,application/json" data-field="file" hidden></div></section></div>`
+ return `${heading('SETTINGS','設定')}<div class="split"><section class="panel padded"><h2>サウンド</h2><div class="action-stack"><label>音量 <input type="range" min="0" max="100" value="${Math.round(state.volume*100)}" data-field="volume"></label><label><input type="checkbox" data-field="mute" ${state.mute?'checked':''}> 消音</label><label><input type="checkbox" data-field="effects" ${state.reduceEffects?'checked':''}> 発光・画面振動を軽減</label></div></section><section class="panel padded"><h2>セーブデータ</h2><p>このブラウザに自動保存されます。バックアップの書き出しと読み込みができます。</p>${typeof protectedSave==='string'?`<p class="tip">読み込めないセーブを保護しています。元データを保存したうえで、バックアップを読み込むか新規開始を選べます。</p><div class="row">${btn('元データをダウンロード','export-corrupt')}${btn('新規開始','new-save')}</div>`:''}<div class="row">${btn('エクスポート','export')}${btn('インポート','import')}<input type="file" accept=".json,application/json" data-field="file" hidden></div></section></div>`
 }
 const rewardText=r=>Object.entries(r).filter(([k,v])=>resources[k]&&v).map(([k,v])=>`${resources[k]} +${nfmt(v)}`).join('　')
 function studyRewardText(r){
  return [rewardText(r),r.studyXp?`編成中の仲間に経験値 合計+${nfmt(r.studyXp)}`:'',
   r.levels?`レベルアップ 計${r.levels}回`:'',r.item?`装備「${r.item}」を獲得`:''].filter(Boolean).join('　')
 }
-function battlefield(){
- const stage=stages[ticket.stage-1]
- return `${heading('AUTO BATTLE',`ステージ ${stage.number}　${areas[stage.area]}`)}
- <div class="battle-tools panel"><span id="clock">0.0 秒</span><div class="row">${[1,2,3].map(x=>btn(x+'×','speed',`data-id="${x}"`,x===battle.speed?'selected':'')).join('')}${btn('一時停止','pause','id="pause"')}</div></div>
- <div class="arena biome-${stage.area}"><div class="sides"><b>味方</b><b>敵</b></div>${stage.boss?`<div class="boss-entrance">${stage.boss} 出現</div>`:''}
- ${battle.units.map(m=>`<div id="${m.key}" class="fighter ${m.side} pos-${m.pos}"><div class="fighter-label">${badge(m.element)} <span>${name(m)}</span></div><div class="hp" role="meter" aria-label="${name(m)}のHP" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><i></i></div>${art(m.kind,m.form,m.side==='enemy')}</div>`).join('')}</div>`
-}
 function result(){
  if(!battle?.result)return `${heading('BATTLE RESULT','戦闘結果')}${link('冒険へ','adventure','primary')}`
  const outcome={win:'勝利',loss:'敗北',draw:'引き分け'}[battle.result]
- return `<div class="result-banner ${battle.result}"><span class="eyebrow">BATTLE RESULT　STAGE ${ticket.stage}</span><h1>${outcome}</h1><p>${reward?.first?'初回クリア報酬':battle.result==='win'?(reward?.gold?'周回報酬':'このステージの周回報酬上限に達しました。'):'前衛に防御役を置き、属性相性や装備の組み合わせを見直しましょう。'}　${rewardText(reward||{})}</p></div>
+ return `<div class="result-banner ${battle.result}"><span class="eyebrow">BATTLE RESULT　STAGE ${ticket.stage}</span><h1>${outcome}</h1><p>${reward?.first?'初回クリア報酬':battle.result==='win'?(reward?.xp?'周回報酬':'このステージの周回報酬上限に達しました。'):'前衛に防御役を置き、属性相性や装備の組み合わせを見直しましょう。'}　${rewardText(reward||{})}</p></div>
+ ${state.victoryQuiz?.serial===ticket.serial?`<section class="panel padded section combat-quiz"><h2>問題に正解してゴールド2倍</h2>
+ ${bonusFeedback!==null?`<p>${bonusFeedback?`追加 ${bonusFeedback} ゴールドを獲得しました。`:'通常報酬を獲得済みです。'}</p>${problem?questionCard():''}`:problem?questionCard():btn('ボーナス問題に挑戦','victory-question','','primary')}</section>`:''}
  <section class="panel padded section"><h2>戦闘統計</h2><div class="combat-table" role="table" aria-label="戦闘統計"><div role="row"><b role="columnheader">モンスター</b><b role="columnheader">与ダメージ</b><b role="columnheader">回復</b><b role="columnheader">被ダメージ</b></div>${battle.units.map(m=>`<div role="row"><span role="cell">${badge(m.element)} ${name(m)} <small>${m.side==='ally'?'味方':'敵'}</small></span><span role="cell">${Math.round(m.done)}</span><span role="cell">${Math.round(m.healed)}</span><span role="cell">${Math.round(m.taken)}</span></div>`).join('')}</div></section>
- <div class="row section">${btn('報酬を確認して冒険に戻る','finish','','primary')}${link('チーム編成','team')}</div>`
+ <div class="row section">${btn('報酬を確認して冒険に戻る','finish','','primary')}${battle.result==='win'?'':`${btn('再挑戦','retry-battle')}${link('チーム編成を変更する','team')}${link('モンスターを強化する','monsters')}${link('修行して強くなる','study')}`}</div>`
+}
+function openPreparation(){
+ preparation=makePreparation(selectedStage)
+ window.speechSynthesis?.cancel()
+ problem=draw(state,Math.random,q=>canAnswer(preparation,q))
+ feedback=null;hintUsed=false;studyStart=performance.now()
+ go('prepare')
 }
 function startBattle(){
- ticket=issueBattle(state,selectedStage)
+ if(!preparation)return
+ ticket=issueBattle(state,preparation.stage)
  if(!ticket)return
  persist()
  tone('hit')
- battle=makeBattle(teamFor(state),stages[selectedStage-1].enemies)
+ battle=makeBattle(teamFor(state),stages[ticket.stage-1].enemies,Math.random,{correct:preparation.correct})
+ preparation=null;bonusFeedback=null
  lastFrame=performance.now()
  go('battle')
  frame=requestAnimationFrame(animate)
+}
+function showBattleEvents(events){
+ for(const e of events)battleEffect(e,{reduced:state.reduceEffects,sound:tone})
+}
+function completeBattle(){
+ reward=settle(state,ticket,battle.result)
+ if(state.tutorial===2&&battle.result==='win')state.tutorial=3
+ persist()
+ if(battle.boss&&battle.result==='win'){
+  const boss=document.getElementById(battle.boss.key)
+  if(boss)showBattleEvents([{from:boss.id,to:boss.id,type:'boss-defeat',label:'ボス撃破！'}])
+ }
+ const current=battle
+ setTimeout(()=>{
+  if(page!=='battle'||battle!==current)return
+  tone(battle.result==='win'?'win':'loss');go('result')
+ },state.reduceEffects?120:850)
 }
 function animate(now){
  if(page!=='battle')return
  tick(battle,Math.min(.15,(now-lastFrame)/1000))
  lastFrame=now
- document.querySelector('#clock').textContent=battle.time.toFixed(1)+' 秒'
- for(const m of battle.units){
-  const node=document.getElementById(m.key)
-  const hp=Math.round(100*m.hp/m.max)
-  node.querySelector('.hp i').style.width=hp+'%'
-  node.querySelector('.hp').setAttribute('aria-valuenow',hp)
-  node.classList.toggle('down',m.hp<=0)
- }
- for(const e of battle.events)animateEvent(e)
- if(battle.result){
-  reward=settle(state,ticket,battle.result)
-  if(state.tutorial===2&&battle.result==='win')state.tutorial=3
-  persist();tone(battle.result==='win'?'win':'loss')
-  go('result')
- }else frame=requestAnimationFrame(animate)
-}
-function animateEvent(e){
- const from=document.getElementById(e.from),to=document.getElementById(e.to)
- if(!from||!to)return
- const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
- if(!reduced&&e.type!=='heal')from.querySelector('.creature').animate([{transform:'translateX(0)'},{transform:`translateX(${e.from.startsWith('ally')?13:-13}px)`},{transform:'translateX(0)'}],260)
- if(!reduced&&e.type!=='heal'&&e.type!=='cast')to.querySelector('.creature').animate([{filter:'brightness(2)'},{filter:'brightness(1)'}],320)
- const float=document.createElement('span')
- float.className=`float ${e.critical?'critical':''} ${e.type}`
- float.textContent=e.label??(e.type==='heal'?'+':'−')+e.value
- to.append(float);setTimeout(()=>float.remove(),650)
- if(!reduced&&['heal','blast'].includes(e.type)){
-  const halo=document.createElement('i')
-  halo.className='impact '+e.type
-  to.append(halo);setTimeout(()=>halo.remove(),520)
- }
- if(!reduced&&['magic','projectile','blast'].includes(e.type)){
-  const origin=from.getBoundingClientRect(),dest=to.getBoundingClientRect()
-  const projectile=document.createElement('i')
-  projectile.className=`missile ${e.type}`
-  from.append(projectile)
-  projectile.animate([{transform:'translate(0,0) scale(.55)'},{transform:`translate(${dest.x-origin.x}px,${dest.y-origin.y}px) scale(${e.type==='blast'?3.5:1.4})`}],280).finished.then(()=>projectile.remove())
- }
+ updateArena(battle);showBattleEvents(battle.events)
+ if(battle.result)completeBattle()
+ else frame=requestAnimationFrame(animate)
 }
 function dialog(title,body){
  document.querySelector('dialog')?.remove()
@@ -259,11 +270,11 @@ function monsterEffect(m,title){
 }
 function nextQuestion(retry=false){
  window.speechSynthesis?.cancel()
- if(!retry)problem=draw(state)
+ if(!retry)problem=draw(state,Math.random,page==='prepare'?q=>canAnswer(preparation,q):undefined)
  else problem={...problem,options:shuffle(problem.options)}
  feedback=null;hintUsed=false;studyStart=performance.now();persist();render()
 }
-const views={home,adventure,team,monsters,detail,summon:summoning,study,dex,records,settings,battle:battlefield,result}
+const views={home,adventure,team,monsters,detail,summon:summoning,study,dex,records,settings,prepare,result}
 document.addEventListener('click',event=>{
  const button=event.target.closest('[data-action]')
  if(!button||button.disabled)return
@@ -282,12 +293,41 @@ document.addEventListener('click',event=>{
   }break
  case 'region':areaFilter=Number(id);selectedStage=Math.min((areaFilter+1)*10,Math.max(areaFilter*10+1,state.cleared+1));go('adventure');break
  case 'stage':selectedStage=Number(id);render();break
- case 'battle-start':startBattle();break
+ case 'battle-start':openPreparation();break
+ case 'retry-battle':selectedStage=ticket.stage;openPreparation();break
+ case 'deploy':startBattle();break
+ case 'victory-question':if(state.victoryQuiz?.serial===ticket.serial&&!state.victoryQuiz.used&&bonusFeedback===null)nextQuestion();break
+ case 'pick-unit':{
+  const unit=findUnit(battle,id)
+  battle.inspectKey=id
+  if(unit.side==='ally'){battle.allyKey=id;if(unit.hp<=0)commandNote('戦闘不能の味方は復活のみ指定できます。')}
+  else{const reason=selectEnemy(battle,id);if(reason)commandNote(reason)}
+  updateArena(battle);break
+ }
+ case 'unit-detail':{
+  const unit=findUnit(battle,battle.inspectKey||battle.allyKey)
+  if(unit){
+   const wasPaused=battle.paused
+   battle.paused=true;updateArena(battle)
+   dialog(name(unit),`<p>${badge(unit.element)} Lv.${unit.level}　HP ${Math.round(unit.hp)} / ${Math.round(unit.max)}</p>
+    <p>攻撃 ${Math.round(unit.atk)}　防御 ${Math.round(unit.def)}　速度 ${unit.speed.toFixed(2)}　会心 ${Math.round(unit.crit*100)}％</p>`)
+   document.querySelector('dialog').addEventListener('close',()=>{battle.paused=wasPaused;updateArena(battle)},{once:true})
+  }
+  break
+ }
+ case 'battle-auto':battle.auto=!battle.auto;updateArena(battle);break
+ case 'battle-skip-help':state.skipCommandHelp=true;button.closest('.battle-help').remove();persist();break
+ case 'command':{
+  const offset=battle.events.length, response=useCommand(battle,id)
+  if(response.ok)showBattleEvents(battle.events.slice(offset))
+  else commandNote(response.reason)
+  updateArena(battle);break
+ }
  case 'speed':
   battle.speed=Number(id)
-  document.querySelectorAll('[data-action="speed"]').forEach(b=>b.classList.toggle('selected',b===button))
+  document.querySelectorAll('[data-action="speed"]').forEach(b=>b.setAttribute('aria-pressed',b===button))
   break
- case 'pause':battle.paused=!battle.paused;button.textContent=battle.paused?'再開':'一時停止';break
+ case 'pause':battle.paused=!battle.paused;button.textContent=battle.paused?'再開':'一時停止';updateArena(battle);break
  case 'finish':
   if(state.tutorial===3)state.tutorial=4
   selectedStage=Math.min(50,state.cleared+1);areaFilter=Math.floor((selectedStage-1)/10)
@@ -327,12 +367,18 @@ document.addEventListener('click',event=>{
    speechSynthesis.speak(utterance)
   }else toast('このブラウザは読み上げに対応していません')
   break
- case 'answer':
-  if(!problem||feedback)break
+ case 'answer':{
+  if(!problem||feedback||!Object.hasOwn(problem.options,id))break
+  const chosen=problem.options[Number(id)], right=chosen===problem.answer
+  if(page==='prepare'&&!answerPreparation(preparation,problem,right))break
+  if(page==='result'){
+   bonusFeedback=settleVictoryQuiz(state,ticket,right)??0
+  }
   feedback=answerQuestion(state,problem,problem.options[Number(id)],{hint:hintUsed,seconds:Math.round((performance.now()-studyStart)/1000)})
-  if(state.tutorial===5)state.tutorial=6
+  if(page==='study'&&state.tutorial===5)state.tutorial=6
   if(feedback.correct)tone()
   persist();render();break
+ }
  case 'csv':download('monster-tamers-study.csv',csv(state.study.records),'text/csv;charset=utf-8');break
  case 'export':download('monster-tamers-save.json',JSON.stringify(state,null,2),'application/json');break
  case 'export-corrupt':
@@ -362,6 +408,7 @@ document.addEventListener('change',async event=>{
  }
  case 'level':state.study.level=Number(input.value);state.study.window=[];persist();break
  case 'volume':state.volume=Number(input.value)/100;persist();tone();break
+ case 'effects':state.reduceEffects=input.checked;persist();break
  case 'mute':state.mute=input.checked;persist();break
  case 'file':{
   const file=input.files[0]

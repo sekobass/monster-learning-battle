@@ -45,12 +45,19 @@ const crests=[
 ]
 const index=[0,0,1,1,2,2,3,3,4,4,5,5]
 let uid=0
+const wings={
+ 0:'M83 87Q61 59 36 40l12 38 19 11Z',
+ 1:'M91 105 26 61l30 39 25 16Z',
+ 5:'M92 96 28 53l22 40 25 15Z',
+ 9:'M98 99 44 53l11 33 23 14Z',
+ 11:'M89 99 26 56l19 36 27 18Z'
+}
 export function art(kind,form=1,flip=false){
  const key='ink'+uid++, col=colors[index[kind]], dark=darks[index[kind]], [x,y]=eyes[kind]
  const aura=form===3?`<path d="M30 125Q13 46 63 47Q78 45 86 16Q103 28 104 46Q134 21 170 38Q195 65 181 123" fill="none" stroke="${col}" stroke-dasharray="6 6" opacity=".75"/><path d="M23 66l8-11 8 11-8 11Zm145 29 6-9 6 9-6 9Z" fill="${col}"/>`:''
  const crest=form>1?`<path d="${crests[kind]}" fill="${col}" fill-opacity="${form===3?.9:.45}" stroke="${dark}" stroke-width="2.5"/>`:''
  const armor=form>1?`<path d="M67 106l12-16 18 8 15-14 13 13-10 18-18 7-19-3Z" fill="${col}" stroke="#f9dfa0" stroke-width="2"/><path d="M91 100l8 7-8 8-8-8Z" fill="${dark}"/>`:''
- return `<svg class="creature" viewBox="0 0 200 160" aria-hidden="true"><defs><linearGradient id="${key}" x2=".2" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="${col}"/><stop offset="1" stop-color="${dark}"/></linearGradient></defs><ellipse cx="101" cy="142" rx="67" ry="11" fill="#04080a" opacity=".49"/><g ${flip?'transform="translate(200 0) scale(-1 1)"':''}>${aura}<g transform="translate(${form===1?4:form===3?-4:0} ${form===1?8:form===3?-5:0}) scale(${form===1?.96:form===3?1.04:1})"><path d="${bodies[kind]}" fill="url(#${key})" stroke="#111a20" stroke-width="3.5" stroke-linejoin="round"/>${crest}<path d="${features[kind]}" fill="none" stroke="#17242c" opacity=".57" stroke-width="3" stroke-linecap="round"/>${armor}<circle cx="${x}" cy="${y}" r="4.6" fill="#172027"/><circle cx="${x+1}" cy="${y-1}" r="1.8" fill="#fff6d2"/>${[2,6,10].includes(kind)?`<circle cx="${x-19}" cy="${y}" r="4" fill="#172027"/><circle cx="${x-18}" cy="${y-1}" r="1.5" fill="#fff6d2"/>`:''}</g></g></svg>`
+ return `<svg class="creature" viewBox="0 0 200 160" aria-hidden="true"><defs><linearGradient id="${key}" x2=".2" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="${col}"/><stop offset="1" stop-color="${dark}"/></linearGradient></defs><ellipse cx="101" cy="142" rx="67" ry="11" fill="#04080a" opacity=".49"/><g ${flip?'transform="translate(200 0) scale(-1 1)"':''}>${aura}<g transform="translate(${form===1?4:form===3?-4:0} ${form===1?8:form===3?-5:0}) scale(${form===1?.96:form===3?1.04:1})"><path d="${bodies[kind]}" fill="url(#${key})" stroke="#111a20" stroke-width="3.5" stroke-linejoin="round"/>${crest}${wings[kind]?`<path class="combat-wing" d="${wings[kind]}" fill="${col}" fill-opacity=".40" stroke="${dark}" stroke-width="2"/>`: ''}<path d="${features[kind]}" fill="none" stroke="#17242c" opacity=".57" stroke-width="3" stroke-linecap="round"/>${armor}<circle cx="${x}" cy="${y}" r="4.6" fill="#172027"/><circle cx="${x+1}" cy="${y-1}" r="1.8" fill="#fff6d2"/>${[2,6,10].includes(kind)?`<circle cx="${x-19}" cy="${y}" r="4" fill="#172027"/><circle cx="${x-18}" cy="${y-1}" r="1.5" fill="#fff6d2"/>`:''}</g></g></svg>`
 }
 export const icons={
  home:'M3 10 12 3l9 7v10H4V10M9 20v-6h6v6', adventure:'M12 22 4 5l7 3 8-5-2 15-5 4ZM4 5l13 13M11 8l1 14', team:'M8 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-6 9v-2a6 6 0 0 1 12 0v2M17 4a4 4 0 0 1 0 8m0 2a5 5 0 0 1 5 5', monsters:'m3 9 4-5 5 3 5-3 4 5-3 10H6L3 9Zm5 3h.01m8 0h.01', summon:'m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3 3-7Z', study:'M12 6C8 3 5 3 2 5v14c3-2 6-2 10 1 4-3 7-3 10-1V5c-3-2-6-2-10 1v14', dex:'M5 3h14v18H5zM8 7h8m-8 5h8m-8 5h5', records:'M4 20V4m0 16h16M8 17v-4m5 4V8m5 9V5', settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm8 4 2-2-2-4-3 1-2-2V2H9v3L7 7 4 6l-2 4 2 2-2 2 2 4 3-1 2 2v3h6v-3l2-2 3 1 2-4Z', gear:'m3 20 4-4m1 3-4-4m2 1L17 4l3-1-1 4L8 18', coin:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm0-14v8m-3-7h6', evolve:'m12 2 9 10-9 10L3 12l9-10Zm0 4v12m-4-8 4-4 4 4'
