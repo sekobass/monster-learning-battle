@@ -82,6 +82,7 @@ function go(next){
 }
 function render(){
  if(page==='battle'){
+  document.querySelector('#toast').classList.remove('visible')
   app.innerHTML=`<main id="content" class="combat-main">${arenaView(battle,stages[ticket.stage-1],{reduced:state.reduceEffects,tutorial:state.tutorial!==-1&&!state.skipCommandHelp})}</main>`
   updateArena(battle)
   return

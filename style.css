@@ -54,3 +54,15 @@ main.combat-main{width:100%;max-width:none;min-height:0;padding:0}
 .reduced-effects .float{animation:none!important;opacity:1}
 @media(prefers-reduced-motion:reduce){.command-arena .float{animation:none!important;opacity:1}}
 .sidebar nav{min-height:0;overflow-y:auto;scrollbar-width:thin}
+.command-arena .fighter-art{position:relative}
+.command-arena .fighter-art .creature{position:absolute;inset:0;height:100%;width:100%}
+@media(orientation:landscape) and (max-height:500px){
+ .command-arena .fighter{height:31%;grid-template-columns:43% 57%;grid-template-rows:repeat(4,min-content);align-content:center}
+ .command-arena .fighter.enemy{grid-template-columns:57% 43%}
+ .command-arena .fighter.is-boss{height:39%}
+ .command-arena .fighter :is(.fighter-label,.hp,.hp-number,.unit-status){grid-column:2}
+ .command-arena .fighter.enemy :is(.fighter-label,.hp,.hp-number,.unit-status){grid-column:1}
+ .command-arena .fighter .fighter-art{position:absolute;inset:0 auto 0 0;width:43%;height:100%}
+ .command-arena .fighter.enemy .fighter-art{inset:0 0 0 auto}
+}
+.battle-burst::after{content:"";position:absolute;inset:-24%;background:radial-gradient(circle at 12% 38%,var(--effect) 1px,transparent 4px),radial-gradient(circle at 80% 16%,var(--effect) 1px,transparent 4px),radial-gradient(circle at 91% 65%,var(--effect) 1px,transparent 4px),radial-gradient(circle at 24% 86%,var(--effect) 1px,transparent 4px),radial-gradient(circle at 60% 8%,#fff 1px,transparent 3px)}
