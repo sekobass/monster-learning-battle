@@ -3,15 +3,15 @@ import {mkdir,readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {chromium} from 'playwright-core'
 import {fixed} from '../js/study.js'
-import {saveKey} from '../js/game.js'
+import {fresh,starter,monster,saveKey} from '../js/game.js'
 
 const base=process.env.GAME_URL||'http://127.0.0.1:3000'
 const output=process.env.SCREENSHOT_DIR
 if(output)await mkdir(output,{recursive:true})
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']})
 try{
- for(const [label,width,height] of [['desktop',1440,1000],['tablet',768,1024],['mobile',360,800]]){
-  const context=await browser.newContext({viewport:{width,height},reducedMotion:'reduce',acceptDownloads:true})
+ for(const [label,width,height] of [['desktop',1440,1000],['tablet',768,1024],['mobile',360,800],['landscape',800,360]]){
+  const context=await browser.newContext({viewport:{width,height},reducedMotion:'no-preference',acceptDownloads:true})
   const page=await context.newPage(), errors=[]
   page.on('pageerror',err=>errors.push(err.message))
   page.on('response',response=>{if(response.status()>=400&&!response.url().endsWith('favicon.ico'))errors.push(response.status()+' '+response.url())})
@@ -19,29 +19,83 @@ try{
   const click=(action,extra='')=>page.locator(`[data-action="${action}"]${extra}`).first().click()
   const nav=id=>click('nav',`.nav-link[data-to="${id}"]`)
   const fit=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
+  const shot=async file=>{if(output)await page.screenshot({path:join(output,file+'.png')})}
+  const fixedAnswer=async()=>{
+   const prompt=await page.locator('.question h2').textContent()
+   const question=fixed.find(q=>q.prompt===prompt)
+   assert.ok(question,prompt)
+   const labels=await page.locator('.answers button').allTextContents()
+   const index=labels.findIndex(label=>label.replace(/^\d+\s+/,'')===question.answer)
+   assert.ok(index>=0)
+   await page.locator('.answers button').nth(index).click()
+  }
+  const snapshot=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)),saveKey)
   await fit()
-  if(output)await page.screenshot({path:join(output,label+'-home.png'),fullPage:true})
   await click('home-start')
   await click('starter','[data-id="0"]')
   await nav('team')
   await fit()
   assert.equal(await page.locator('.slot').count(),5)
   await nav('adventure')
-  await fit()
   await click('battle-start')
+  await page.getByRole('heading',{name:/戦闘準備/}).waitFor()
+  assert.equal(await page.locator('[data-prep-cp]').textContent(),'2 CP')
+  if(label==='desktop')await shot('01-preparation')
+  await fixedAnswer()
+  assert.equal(await page.locator('[data-prep-cp]').textContent(),'3 CP')
+  if(label==='desktop')await shot('02-preparation-result')
+  await page.evaluate(()=>{const original=Math.random;Math.random=()=>.001;setTimeout(()=>{Math.random=original},1500)})
+  await click('deploy')
   await click('pause')
+  assert.equal(await page.locator('#battle-cp').textContent(),'3 / 3')
   const clock=await page.locator('#clock').textContent()
   await page.waitForTimeout(250)
   assert.equal(await page.locator('#clock').textContent(),clock)
-  await click('speed','[data-id="3"]')
-  assert.equal(await page.locator('[data-action="speed"].selected').textContent(),'3×')
-  await click('pause')
-  await page.waitForFunction(()=>Number(document.querySelector('#clock')?.textContent.split(' ')[0])>=8)
+  const bounds=await page.locator('.command-grid').boundingBox()
+  assert.ok(bounds.y+bounds.height<=height+1,label+' command buttons must fit in the viewport')
   await fit()
-  if(output&&label==='desktop')await page.screenshot({path:join(output,'desktop-battle.png'),fullPage:true})
+  if(label==='mobile'||label==='landscape'||label==='tablet')await shot('10-'+label+'-battle')
+  await click('pick-unit','[data-id="ally1"]')
+  await click('battle-auto')
+  assert.equal(await page.locator('#battle-auto').textContent(),'AUTO')
+  await click('battle-auto')
+  await click('pause')
+  if(label==='desktop'){
+   await shot('03-normal-battle')
+   await click('pick-unit','[data-id="ally2"]')
+   await shot('04-command-selection')
+   await click('pick-unit','[data-id="ally1"]')
+  }
+  await click('command','[data-id="ultimate"]')
+  assert.equal(await page.locator('#battle-cp').textContent(),'1 / 3')
+  if(label==='desktop'){
+   await shot('05-ultimate')
+   await page.locator('.float.critical').first().waitFor({timeout:3000})
+   await shot('06-critical')
+  }
+  await click('speed','[data-id="3"]')
+  assert.equal(await page.locator('[data-action="speed"][aria-pressed=true]').textContent(),'3×')
   await page.getByRole('heading',{name:'勝利',exact:true}).waitFor({timeout:45000})
   assert.equal(await page.locator('.combat-table [role="row"]').count(),6)
-  await click('finish')
+  if(label==='desktop')await shot('09-win-reward')
+  if(label==='desktop'){
+   await click('victory-question')
+   const before=await snapshot()
+   await fixedAnswer()
+   const after=await snapshot()
+   assert.ok(after.victoryQuiz.used)
+   assert.equal(after.gold-before.gold,after.victoryQuiz.gold+100)
+   assert.equal(await page.locator('[data-action="victory-question"]').count(),0)
+  }
+  await page.reload()
+  assert.equal((await snapshot()).cleared,1)
+  assert.equal(await page.locator('#battle-cp').count(),0)
+  await nav('adventure')
+  await click('battle-start')
+  await click('deploy')
+  assert.equal(await page.locator('#battle-cp').textContent(),'2 / 2')
+  await page.reload()
+  assert.equal((await snapshot()).cleared,1)
   await nav('monsters')
   await click('detail')
   await click('train')
@@ -57,19 +111,10 @@ try{
   await fit()
   if(output&&label==='mobile')await page.screenshot({path:join(output,'mobile-study.png'),fullPage:true})
   for(let i=0;i<4;i++){
-   const isDynamic=i===2
-   assert.match(await page.locator('.question .eyebrow').textContent(),isDynamic?/動的問題/:/固定問題/)
+   const isDynamic=(await page.locator('.question .eyebrow').textContent()).includes('動的問題')
    if(isDynamic)await click('answer')
    else{
-    const prompt=await page.locator('.question h2').textContent()
-    const question=fixed.find(q=>q.prompt===prompt)
-    assert.ok(question)
-    const chosen=page.locator('.answers button').filter({hasText:question.answer})
-    // The correct label can also occur inside another option.
-    const labels=await chosen.allTextContents()
-    const index=labels.findIndex(label=>label.replace(/^\d+\s+/,'')===question.answer)
-    assert.ok(index>=0)
-    await chosen.nth(index).click()
+    await fixedAnswer()
     await page.getByText(/編成中の仲間に経験値 合計/).waitFor()
    }
    await page.locator('.answers .correct').waitFor()
@@ -96,7 +141,7 @@ try{
   const exported=await pending
   const saveData=JSON.parse(await readFile(await exported.path(),'utf8'))
   assert.equal(saveData.cleared,1)
-  assert.equal(saveData.study.records.length,4)
+  assert.equal(saveData.study.records.length,label==='desktop'?6:5)
   assert.equal(saveData.monsters.length,4)
   assert.equal(saveData.mute,true)
   const file=page.locator('[data-field="file"]')
@@ -134,6 +179,25 @@ try{
    page.once('dialog',event=>event.accept())
    await click('new-save')
    assert.equal(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).cleared,saveKey),0)
+  }
+  if(label==='desktop'){
+   const fixture=fresh();starter(fixture,0)
+   fixture.cleared=4
+   for(const k of [5,3]){const m=monster(fixture.next++,k);fixture.monsters.push(m);fixture.team[fixture.team.indexOf(null)]=m.id}
+   for(const m of fixture.monsters)m.level=7
+   await page.evaluate(([key,save])=>localStorage.setItem(key,JSON.stringify(save)),[saveKey,fixture])
+   await page.reload()
+   await nav('adventure')
+   await click('battle-start');await click('deploy')
+   await page.locator('#boss-hp').waitFor()
+   await shot('08-boss-battle')
+   await click('pick-unit','[data-id="enemy2"]')
+   await page.getByText('敵の前衛が残っています',{exact:true}).waitFor()
+   await page.getByText(/必殺技まで/).waitFor({timeout:28000})
+   await shot('07-boss-warning')
+   await click('command','[data-id="disrupt"]')
+   assert.equal(await page.locator('#battle-cp').textContent(),'1 / 2')
+   assert.equal(await page.getByText(/必殺技まで/).count(),0)
   }
   assert.deepEqual(errors,[])
   console.log(`OK ${label} ${width}×${height}`)

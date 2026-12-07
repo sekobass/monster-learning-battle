@@ -26,10 +26,10 @@ export function shuffle(list,rng=Math.random){
  for(let i=result.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[result[i],result[j]]=[result[j],result[i]]}
  return result
 }
-export function draw(s,rng=Math.random){
+export function draw(s,rng=Math.random,accept=()=>true){
  const {level,records}=s.study
  const tried=new Set(records.map(r=>r.id))
- const pool=fixed.filter(q=>q.level===level&&!tried.has(q.id))
+ const pool=fixed.filter(q=>q.level===level&&!tried.has(q.id)&&accept(q))
  const dynamic=(s.study.draws++%3===2)||!pool.length
  // Shuffle an interleaving of categories, avoiding consecutive matching categories when possible.
  const previous=records.at(-1)?.category
@@ -41,10 +41,13 @@ export function draw(s,rng=Math.random){
   const seed=Math.floor(rng()*65536)
   for(let offset=0;offset<6;offset++){
    const candidate=dynamicQuestion(level,(firstIndex+offset)%6,seed)
+   if(!accept(candidate))continue
    if(!q||candidate.category!==previous)q=candidate
    if(candidate.category!==previous&&!tried.has(candidate.id))break
   }
  }else q=fixedPool[Math.floor(rng()*fixedPool.length)]
+ // When a preparation has already used a similar problem, find another family.
+ if(!q)q=fixed.find(item=>item.level===level&&accept(item))
  return {...q,options:shuffle(q.options,rng)}
 }
 export function localDate(now=new Date()){
